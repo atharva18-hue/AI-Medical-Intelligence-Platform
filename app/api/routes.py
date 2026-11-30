@@ -40,7 +40,9 @@ async def predict_xray(
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Please upload an image file (jpg/png)")
 
-    contents = await file.read()
+    # Read at most 10MB + 1 byte, so an oversized upload is rejected
+    # without loading the whole file into memory first.
+    contents = await file.read(10 * 1024 * 1024 + 1)
     if len(contents) > 10 * 1024 * 1024:  # 10mb limit
         raise HTTPException(status_code=400, detail="File too large (max 10MB)")
 
@@ -109,3 +111,4 @@ def get_history_detail(pred_id: int, db: Session = Depends(get_db)):
         "report": record.report_text,
         "created_at": record.created_at,
     }
+
