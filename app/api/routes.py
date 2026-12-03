@@ -1,7 +1,7 @@
 import os
 import uuid
 from datetime import datetime
-from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException
+from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.schemas import PredictionResponse, HistoryItem, HealthResponse
@@ -16,6 +16,9 @@ predictor = None
 model = None
 device = "cpu"
 UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "..", "uploads")
+
+MAX_PATIENT_NOTES_CHARS = 2000
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -40,6 +43,14 @@ async def predict_xray(
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Please upload an image file (jpg/png)")
 
+    # Patient notes go straight into the LLM report prompt — cap them so a
+    # huge note cannot blow up the prompt or the report generation.
+    if len(patient_notes) > MAX_PATIENT_NOTES_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Patient notes too long (max {MAX_PATIENT_NOTES_CHARS} characters)",
+        )
+
     # Read at most 10MB + 1 byte, so an oversized upload is rejected
     # without loading the whole file into memory first.
     contents = await file.read(10 * 1024 * 1024 + 1)
@@ -63,9 +74,12 @@ async def predict_xray(
     # generate report
     report = await generate_medical_report(result, patient_notes)
 
-    # save uploaded file
+    # save uploaded file — only keep a known image extension so a crafted
+    # filename cannot land an executable/script extension on disk.
     os.makedirs(UPLOAD_DIR, exist_ok=True)
-    ext = os.path.splitext(file.filename or "image.jpg")[1] or ".jpg"
+    ext = os.path.splitext(file.filename or "image.jpg")[1].lower() or ".jpg"
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        ext = ".jpg"
     saved_name = f"{uuid.uuid4().hex}{ext}"
     save_path = os.path.join(UPLOAD_DIR, saved_name)
     with open(save_path, "wb") as f:
@@ -93,7 +107,7 @@ async def predict_xray(
 
 
 @router.get("/history", response_model=list[HistoryItem])
-def get_history(limit: int = 20, db: Session = Depends(get_db)):
+def get_history(limit: int = Query(default=20, ge=1, le=100), db: Session = Depends(get_db)):
     records = get_all_predictions(db, limit=limit)
     return records
 
@@ -111,4 +125,3 @@ def get_history_detail(pred_id: int, db: Session = Depends(get_db)):
         "report": record.report_text,
         "created_at": record.created_at,
     }
-
